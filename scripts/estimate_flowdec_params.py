@@ -7,13 +7,9 @@
 import numpy as np
 import sys
 import os
-import torchaudio, torch
+import torch
 from tqdm import tqdm
 import argparse
-
-from flowdec.data.feature_extractors import ComplexSTFT, CompressAmplitudesAndScale, InvertibleSequential
-from flowdec.util.other import t2n
-
 
 n_samples = 2500
 secs = 2
@@ -49,6 +45,8 @@ def random_crop_or_pad_pair(x, y, tgtlen):
 
 
 def load48000(path):
+    import torchaudio
+
     au, fs = torchaudio.load(path)
     if au.shape[0] != 1:
         au = torch.mean(au, dim=0, keepdim=True)
@@ -68,6 +66,10 @@ def normalize_noisy(x, y):
 
 
 def get_feats(batch_x, batch_y, *, n_fft, hop_length, alpha, sr, device):
+    from flowdec.data.feature_extractors import (
+        ComplexSTFT, CompressAmplitudesAndScale, InvertibleSequential,
+    )
+
     extractor = InvertibleSequential([
         ComplexSTFT(window_fn='hann', n_fft=n_fft, hop_length=hop_length, sampling_rate=sr),
         CompressAmplitudesAndScale(compression_exponent=alpha, scale_factor=1.0)
@@ -85,11 +87,18 @@ def get_feats(batch_x, batch_y, *, n_fft, hop_length, alpha, sr, device):
     return batch_x_feats, batch_y_feats, extractor
 
 
+def per_band_rmse(diff):
+    """Compute the RMS magnitude over time for each frequency bin."""
+    return diff.abs().square().mean(dim=-1).sqrt()
+
+
 def abs_quantile(x, q):
     return np.quantile(np.abs(x).reshape(-1), q)
 
 
 if __name__ == '__main__':
+    from flowdec.util.other import t2n
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--pairs-file", type=str, required=True)
     parser.add_argument("--delim", type=str, default=' ---> ')
@@ -162,7 +171,7 @@ if __name__ == '__main__':
 
     if args.per_band:
         rmses_per_band = np.array([
-            torch.linalg.norm(diff.squeeze(), ord=2, dim=-1).cpu().numpy() / diff.shape[-2]**0.5
+            per_band_rmse(diff).cpu().numpy()
             for diff in spec_diffs
         ])
         rmse_quantile_per_band = np.quantile(rmses_per_band, args.qrmse, axis=0)
@@ -181,7 +190,7 @@ if __name__ == '__main__':
         for stream in (sys.stdout, f):
             print(f"Input pairs file: {os.path.abspath(args.pairs_file)}", file=stream)
             print(f"Args: {args}", file=stream)
-            print(f"=== Results ===", file=stream)
+            print("=== Results ===", file=stream)
             print(f"   \tq{args.qx}( |x|  ) = {abs_quantile_x:.3f}, max( |x|  ) = {all_bins_x.abs().max():.3f}", file=stream)
 
             if args.per_band:
